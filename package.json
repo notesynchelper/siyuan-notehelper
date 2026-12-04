@@ -1,6 +1,6 @@
 {
   "name": "siyuan-notehelper",
-  "version": "1.8.59",
+  "version": "1.8.60",
   "description": "Sync notes and articles from cloud to SiYuan",
   "main": ".src/index.js",
   "scripts": {
