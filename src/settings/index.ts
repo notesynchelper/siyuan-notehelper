@@ -97,6 +97,10 @@ export interface PluginSettings {
     // 多设备同步
     deviceSyncCursors: Record<string, string>;  // 设备级同步游标 { deviceId: syncAt }
 
+    // 云空间
+    burnAfterReading: boolean;  // 阅后即焚：本地落盘成功后删除云空间原文（默认关闭）
+    burnAfterReadingEnabledAt: string;  // 最近一次确认开启的时间（ISO），空=从未开启
+
     // 其他
     version: string;  // 插件版本
     logLevel: string;  // 日志级别（DEBUG, INFO, WARN, ERROR）
@@ -170,6 +174,10 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 
     // 多设备同步
     deviceSyncCursors: {},
+
+    // 云空间
+    burnAfterReading: false,
+    burnAfterReadingEnabledAt: '',
 
     // 其他
     version: '0.1.0',

@@ -34,6 +34,7 @@ import { IdIndex } from './idIndex';
 import { DocAddressing } from './docAddressing';
 import { sortArticlesByTime } from './batchSortHelper';
 import { decideMergeAction, isMergedMessagePresent, MergedAnchors } from './mergedMessagePresence';
+import { BurnCandidate } from './burnAfterReading';
 
 // 思源 3.8.9 createDocWithMd 遇到缺失父文档时返回的错误文案（见 createDocument 兜底）
 const MISSING_PARENT_ERROR = 'document metadata is not ready';
@@ -84,6 +85,12 @@ export class FileHandler {
     private documentContentCache: Map<string, string>;
     private idIndex: IdIndex | null = null;  // 全局 ID 索引（跨设备去重）
     private docAddressing = new DocAddressing();  // 思源 3.8.9+ 结构化文档寻址
+    // 阅后即焚：本轮真实写入、可以删除云端原文的文章（只在开关开启时登记）
+    private burnCandidates: BurnCandidate[] = [];
+    // 阅后即焚：资源本地化失败、正文仍引用远程链接而保留在云空间的文章数
+    private burnKept = 0;
+    // 最近一次 processAttachments 下载失败的资源数（调用方紧接着读取）
+    private lastResourceFailures = 0;
 
     constructor(plugin: any, settings: PluginSettings) {
         this.plugin = plugin;
@@ -97,6 +104,30 @@ export class FileHandler {
      */
     public setIdIndex(index: IdIndex): void {
         this.idIndex = index;
+    }
+
+    /** 每轮同步开始时清空阅后即焚登记 */
+    public resetBurnTracking(): void {
+        this.burnCandidates = [];
+        this.burnKept = 0;
+    }
+
+    public getBurnTracking(): { candidates: BurnCandidate[]; kept: number } {
+        return { candidates: [...this.burnCandidates], kept: this.burnKept };
+    }
+
+    /**
+     * 文章已真实写入本地后调用。资源有下载失败的不删：正文里还是远程链接，
+     * 云端原文删掉后就再也没有补本地化的来源。
+     */
+    private recordBurnCandidate(article: Article, docId: string, resourceFailures: number): void {
+        if (this.settings.burnAfterReading !== true) return;
+        if (resourceFailures > 0) {
+            this.burnKept++;
+            logger.warn(`[阅后即焚] ${article.id} 有 ${resourceFailures} 个资源未能本地化，保留云空间原文`);
+            return;
+        }
+        this.burnCandidates.push({ id: article.id, docId });
     }
 
     /**
@@ -305,6 +336,7 @@ export class FileHandler {
         // 5.1 处理附件链接（自动下载到本地）
         logger.debug(`[createSeparateFile] 调用 processAttachments...`);
         content = await this.processAttachments(content);
+        const resourceFailures = this.lastResourceFailures;
         logger.debug(`[createSeparateFile] processAttachments 完成`);
 
         const fullContent = frontMatter + content;
@@ -347,6 +379,7 @@ export class FileHandler {
         await this.setNoteHelperAttributes(docId, '链接');
 
         logger.debug(`[createSeparateFile] Created document: ${docPath}`);
+        this.recordBurnCandidate(article, docId, resourceFailures);
         return { docId, skipped: false };
     }
 
@@ -600,6 +633,7 @@ export class FileHandler {
             // 处理附件链接（自动下载到本地）
             logger.debug(`[mergeToExistingDocument] 调用 processAttachments...`);
             newContentPart = await this.processAttachments(newContentPart);
+            const resourceFailures = this.lastResourceFailures;
             logger.debug(`[mergeToExistingDocument] processAttachments 完成`);
 
             // 拆分内容：提取 HTML 表格
@@ -647,6 +681,7 @@ export class FileHandler {
             }
 
             logger.debug(`[mergeToExistingDocument] Successfully merged article ${article.id}`);
+            this.recordBurnCandidate(article, docId, resourceFailures);
             return { docId, skipped: false };
         } catch (error) {
             logger.error(`[mergeToExistingDocument] Failed to merge article:`, error);
@@ -685,6 +720,7 @@ export class FileHandler {
             // 处理附件链接（自动下载到本地）
             logger.debug(`[createMergedDocument] 调用 processAttachments...`);
             contentPart = await this.processAttachments(contentPart);
+            const resourceFailures = this.lastResourceFailures;
             logger.debug(`[createMergedDocument] processAttachments 完成`);
 
             logger.debug(`[createMergedDocument] Generated content length: ${contentPart.length}`);
@@ -765,6 +801,7 @@ export class FileHandler {
             await this.setNoteHelperAttributes(docId, '消息');
 
             logger.debug(`[createMergedDocument] Successfully created merged document: ${docPath}`);
+            this.recordBurnCandidate(article, docId, resourceFailures);
             return { docId, skipped: false };
         } catch (error) {
             logger.error(`[createMergedDocument] Failed to create merged document:`, error);
@@ -1768,6 +1805,7 @@ export class FileHandler {
         logger.info(`[资源处理] 内容长度: ${content.length} 字符`);
         logger.info(`[资源处理] 图片模式: ${this.settings.imageMode}`);
         logger.debug(`[资源处理] 内容预览: ${content.substring(0, 500)}...`);
+        let failures = 0;
 
         // 1. 处理图片链接 ![alt](url) - 仅在 LOCAL 模式下
         if (this.settings.imageMode === ImageMode.LOCAL) {
@@ -1802,10 +1840,12 @@ export class FileHandler {
                             logger.info(`[图片处理] 替换后链接: ${newLink}`);
                             logger.info(`[图片处理] 替换状态: 成功`);
                         } else {
+                            failures++;
                             logger.warn(`[图片处理] ✗ 下载失败，保留原链接`);
                             logger.info(`[图片处理] 替换状态: 跳过（下载失败）`);
                         }
                     } catch (error) {
+                        failures++;
                         logger.error(`[图片处理] ✗ 处理异常: ${error}`);
                         logger.info(`[图片处理] 替换状态: 跳过（异常）`);
                     }
@@ -1857,10 +1897,12 @@ export class FileHandler {
                         logger.info(`[附件处理] 替换后链接: ${newLink}`);
                         logger.info(`[附件处理] 替换状态: 成功`);
                     } else {
+                        failures++;
                         logger.warn(`[附件处理] ✗ 下载失败，保留原链接`);
                         logger.info(`[附件处理] 替换状态: 跳过（下载失败）`);
                     }
                 } catch (error) {
+                    failures++;
                     logger.error(`[附件处理] ✗ 处理异常: ${error}`);
                     logger.info(`[附件处理] 替换状态: 跳过（异常）`);
                 }
@@ -1868,6 +1910,7 @@ export class FileHandler {
         }
 
         logger.info(`[资源处理] ========== 资源处理完成 ==========`);
+        this.lastResourceFailures = failures;
         return content;
     }
 

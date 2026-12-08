@@ -410,6 +410,43 @@ export async function deleteItem(
 }
 
 /**
+ * 阅后即焚：从云空间删除单篇文章。
+ *
+ * 只打主端点一次、不切备用域名：删除是破坏性操作，超时不代表服务端没执行，
+ * 换线路重发没有意义；失败留到下轮重试即可。绝不抛错，失败返回 false。
+ * 服务端对不存在的 id 同样返回成功，所以 true 只表示「云端此后没有这篇」。
+ */
+export async function deleteArticleById(
+    endpoint: string,
+    apiKey: string,
+    articleId: string
+): Promise<boolean> {
+    const mutation = `mutation DeleteArticle($input: DeleteArticleInput!) {
+        deleteArticle(input: $input) {
+            ... on DeleteArticleSuccess { article { id } }
+            ... on DeleteArticleError { errorCodes }
+        }
+    }`;
+    try {
+        const data = await doFetchGraphQL<any>(endpoint, mutation, { input: { id: articleId } }, apiKey, 'primary');
+        const result = data?.deleteArticle;
+        if (Array.isArray(result?.errorCodes) && result.errorCodes.length > 0) {
+            logger.warn(`[阅后即焚] 删除返回错误码: ${articleId}`, result.errorCodes);
+            return false;
+        }
+        if (typeof result?.article?.id === 'string' && result.article.id) {
+            logger.debug(`[阅后即焚] 已删除云端文章: ${articleId}`);
+            return true;
+        }
+        logger.warn(`[阅后即焚] 删除响应缺少 article.id: ${articleId}`);
+        return false;
+    } catch (error) {
+        logger.warn(`[阅后即焚] 删除云端文章失败: ${articleId}`, error);
+        return false;
+    }
+}
+
+/**
  * 获取文章数量
  * @param endpoint API 端点
  * @param apiKey API 密钥

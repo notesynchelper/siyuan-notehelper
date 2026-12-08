@@ -9,6 +9,7 @@
  */
 
 import { SyncResult } from '../utils/types';
+import { PendingBurnDelete, normalizePendingBurnDeletes } from './burnAfterReading';
 
 export const SYNC_STATE_KEY = 'notehelper-sync-state';
 
@@ -40,6 +41,8 @@ export interface SyncState {
     lastResult?: SyncLastResult;
     /** 最近一次同步错误（顶层异常） */
     lastError?: string;
+    /** 阅后即焚：云端删除失败的待重试队列 */
+    pendingBurnDeletes?: PendingBurnDelete[];
 }
 
 export function createEmptySyncState(): SyncState {
@@ -69,6 +72,7 @@ export function normalizeSyncState(raw: unknown): SyncState {
         return base;
     }
     const r = raw as Partial<SyncState>;
+    const pendingBurnDeletes = normalizePendingBurnDeletes(r.pendingBurnDeletes);
     return {
         schemaVersion: SYNC_STATE_SCHEMA_VERSION,
         syncAt: typeof r.syncAt === 'string' ? r.syncAt : '',
@@ -80,6 +84,7 @@ export function normalizeSyncState(raw: unknown): SyncState {
         lastSyncAt: typeof r.lastSyncAt === 'string' ? r.lastSyncAt : undefined,
         lastResult: r.lastResult && typeof r.lastResult === 'object' ? r.lastResult : undefined,
         lastError: typeof r.lastError === 'string' ? r.lastError : undefined,
+        pendingBurnDeletes: pendingBurnDeletes.length > 0 ? pendingBurnDeletes : undefined,
     };
 }
 

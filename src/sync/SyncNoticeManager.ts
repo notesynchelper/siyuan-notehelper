@@ -6,6 +6,12 @@ export type NoticeFn = (message: string, timeout?: number, type?: 'info' | 'erro
 
 const PROGRESS_ID = 'notehelper-sync-progress';
 
+export interface BurnNoticeSummary {
+    deleted: number;
+    failed: number;
+    kept: number;
+}
+
 export class SyncNoticeManager {
     private totalBlocks: number = 5;
     private filledBlocks: number = 0;
@@ -25,6 +31,16 @@ export class SyncNoticeManager {
     private showMessage(message: string, timeout: number, type: 'info' | 'error'): void {
         if (!this.notify) return; // kernel 静默模式（无 UI）
         this.notify(message, timeout, type, PROGRESS_ID);
+    }
+
+    /** 阅后即焚本轮结果，附加到完成 / 部分失败提示后面；null = 开关关闭 */
+    private burnSuffix(s?: BurnNoticeSummary | null): string {
+        if (!s) return '';
+        const parts: string[] = [];
+        if (s.deleted > 0) parts.push(`已从云空间删除 ${s.deleted} 篇`);
+        if (s.failed > 0) parts.push(`${s.failed} 篇云空间删除失败，下次同步重试`);
+        if (s.kept > 0) parts.push(`${s.kept} 篇图片/附件未能本地化，已保留在云空间`);
+        return parts.length > 0 ? `（${parts.join('；')}）` : '';
     }
 
     startSync(): void {
@@ -53,12 +69,12 @@ export class SyncNoticeManager {
         this.showProgress(`处理文章 ${this.processedCount}...`);
     }
 
-    completeSync(successCount: number): void {
+    completeSync(successCount: number, burn?: BurnNoticeSummary | null): void {
         // 自动同步只在真有新笔记入库时提示；0 篇（无新文章 / 仅去重跳过）保持静默。
         if (this.silent && successCount <= 0) return;
         this.filledBlocks = this.totalBlocks;
         const filled = '■ '.repeat(this.filledBlocks).trim();
-        this.showMessage(`${filled}  同步完成！${successCount} 篇文章`, 5000, 'info');
+        this.showMessage(`${filled}  同步完成！${successCount} 篇文章${this.burnSuffix(burn)}`, 5000, 'info');
     }
 
     showNoArticles(): void {
@@ -73,9 +89,9 @@ export class SyncNoticeManager {
      * 即使自动同步也提示——「出错时提示」是用户要求，且失败被静默会让卡住的同步
      * 永远无人知晓（区别于「没有新文章」那种无错静默场景，不算刷屏）。
      */
-    showPartialFailure(successCount: number, errorCount: number): void {
+    showPartialFailure(successCount: number, errorCount: number, burn?: BurnNoticeSummary | null): void {
         const prefix = successCount > 0 ? `已同步 ${successCount} 篇，` : '';
-        this.showMessage(`${prefix}${errorCount} 篇同步失败，将自动重试`, 5000, 'error');
+        this.showMessage(`${prefix}${errorCount} 篇同步失败，将自动重试${this.burnSuffix(burn)}`, 5000, 'error');
     }
 
     showError(error: unknown): void {

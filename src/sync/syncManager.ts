@@ -6,7 +6,8 @@
 import { logger } from '../utils/logger';
 import { Article, SyncResult } from '../utils/types';
 import { PluginSettings } from '../settings';
-import { getItems } from '../api';
+import { getItems, deleteArticleById } from '../api';
+import { runBurnDeletePhase, PendingBurnDelete } from './burnAfterReading';
 import { FileHandler } from './fileHandler';
 import { IdIndex } from './idIndex';
 import { templateNeedsContent } from '../settings/template';
@@ -105,6 +106,7 @@ export class SyncManager {
 
             // 清除文档缓存，确保每次同步都是新的开始
             this.fileHandler.clearDocumentCache();
+            this.fileHandler.resetBurnTracking();
 
             // 构建全局 ID 索引（用于跨设备去重）
             const idIndex = new IdIndex();
@@ -206,14 +208,18 @@ export class SyncManager {
 
             logger.debug(`Total processed. Created: ${createdCount}, Skipped: ${skippedCount}`);
 
+            // 阅后即焚：全部分页拉完、合并消息写完之后才统一删除（边拉边删会让 offset 分页漏文章）。
+            // 有错误时也照删——删的只是本轮已确认写入本地的文章，失败的那些不在候选里。
+            const burn = await this.runBurnPhase(syncState.get().pendingBurnDeletes ?? []);
+
             if (errors.length > 0) {
                 // 有文章处理失败：即使自动同步也提示（游标已保持不前进、下轮重试），
                 // 不被静默模式吞掉——失败的定时/启动同步若全程无声会让用户以为一切正常。
-                notice.showPartialFailure(createdCount, errors.length);
+                notice.showPartialFailure(createdCount, errors.length, burn.summary);
             } else if (createdCount === 0 && skippedCount === 0) {
                 notice.showNoArticles();
             } else {
-                notice.completeSync(createdCount);
+                notice.completeSync(createdCount, burn.summary);
             }
 
             // 更新同步时间（去掉毫秒以匹配服务端格式）
@@ -234,6 +240,7 @@ export class SyncManager {
                 }
 
                 await syncState.commit((st: SyncState) => {
+                    if (burn.pending) st.pendingBurnDeletes = burn.pending.length > 0 ? burn.pending : undefined;
                     st.initialSyncCompleted = true;
                     // 全局游标 + 设备级游标（向后兼容字段）
                     st.syncAt = nowStr;
@@ -243,6 +250,12 @@ export class SyncManager {
                 });
             } else {
                 logger.warn(`[Sync] 本次有 ${errors.length} 个错误，保持游标不前进、不标记首次同步完成，下次重试失败文章（避免越过 → 永久丢失）`);
+                if (burn.pending) {
+                    const pending = burn.pending;
+                    await syncState.commit((st: SyncState) => {
+                        st.pendingBurnDeletes = pending.length > 0 ? pending : undefined;
+                    });
+                }
             }
 
             // 刷新文件树，确保新笔记立即显示
@@ -255,6 +268,11 @@ export class SyncManager {
                 count: createdCount,
                 skipped: skippedCount,
                 errors: errors.length > 0 ? errors : undefined,
+                ...(burn.summary ? {
+                    burned: burn.summary.deleted,
+                    burnFailed: burn.summary.failed,
+                    burnKept: burn.summary.kept,
+                } : {}),
             };
         } catch (error) {
             logger.error('Sync failed:', error);
@@ -273,6 +291,29 @@ export class SyncManager {
             this.isSyncing = false;
             this.settings.syncing = false;
         }
+    }
+
+    /**
+     * 阅后即焚删除阶段。开关关闭时不删任何东西，遗留的待重试队列原样保留。
+     * @returns pending=新的待重试队列（undefined 表示无需改动状态文件）
+     */
+    private async runBurnPhase(previousPending: PendingBurnDelete[]): Promise<{
+        summary: { deleted: number; failed: number; kept: number } | null;
+        pending?: PendingBurnDelete[];
+    }> {
+        if (this.settings.burnAfterReading !== true) return { summary: null };
+        const { candidates, kept } = this.fileHandler.getBurnTracking();
+        if (candidates.length === 0 && previousPending.length === 0) {
+            return { summary: { deleted: 0, failed: 0, kept } };
+        }
+        const { endpoint, apiKey } = this.settings;
+        const phase = await runBurnDeletePhase(
+            candidates,
+            previousPending,
+            (id) => deleteArticleById(endpoint, apiKey, id),
+        );
+        logger.info(`[阅后即焚] 已删除云端 ${phase.deleted} 篇，失败 ${phase.failed} 篇（待重试 ${phase.pending.length}），资源未本地化保留 ${kept} 篇`);
+        return { summary: { deleted: phase.deleted, failed: phase.failed, kept }, pending: phase.pending };
     }
 
     /**

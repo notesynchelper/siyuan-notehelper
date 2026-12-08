@@ -104,6 +104,9 @@ export interface SyncResult {
     count: number;
     skipped?: number;  // 跳过的重复文章数量
     errors?: string[];
+    burned?: number;  // 阅后即焚：本轮从云空间删除的数量
+    burnFailed?: number;  // 阅后即焚：删除失败、已入队下轮重试的数量
+    burnKept?: number;  // 阅后即焚：资源未本地化、保留在云空间的数量
 }
 
 // API 响应接口

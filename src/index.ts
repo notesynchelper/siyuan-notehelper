@@ -199,6 +199,11 @@ const zhCN = {
     deleteCurrentArticleConfirm: "确认从云空间删除当前文章？",
     clearAllArticles: "清空云空间所有文章",
     clearAllArticlesConfirm: "确认清空云空间的所有文章？此操作不可恢复！",
+    burnAfterReading: "阅后即焚",
+    burnAfterReadingDesc: "开启后，每篇内容成功同步到思源后，会从云空间删除对应原文。删除不可恢复；图片/附件未能本地化的内容会保留在云空间。仅建议单台设备同步时开启，其他设备将收不到已删除的内容。",
+    burnAfterReadingConfirmTitle: "确认开启阅后即焚？",
+    burnAfterReadingConfirmBody: "开启后，内容成功同步到思源后会从云空间<b>永久删除</b>，无回收站、无法恢复。<br><br>• 其他设备（包括其他思源、Obsidian 等）将收不到已删除的内容，请仅在一台设备上同步；<br>• 图片/附件未能本地化的内容不会删除，保留在云空间；<br>• 关闭后不会恢复已删除的内容。",
+    burnAfterReadingMultiDeviceWarn: "检测到其他设备近 30 天仍在同步本账号。开启阅后即焚后，这些设备将收不到已删除的内容。",
 
     errors: {
         noApiKey: "请先在设置中配置 API 密钥",
@@ -896,6 +901,12 @@ export default class NoteHelperPlugin extends Plugin {
                 });
             }
 
+            // 阅后即焚：开启要二次确认，确认前复选框保持未勾选，期间其他字段触发的整表保存也只会存 false
+            if (fieldId === 'burnAfterReading') {
+                el.addEventListener('change', () => this.handleBurnAfterReadingToggle(el));
+                return;
+            }
+
             // 需要校验的字段用 blur 事件
             if (needsValidation(fieldId)) {
                 el.addEventListener('blur', () => {
@@ -912,6 +923,43 @@ export default class NoteHelperPlugin extends Plugin {
                 this.scheduleSettingsSave();
             });
         });
+    }
+
+    private handleBurnAfterReadingToggle(el: HTMLInputElement) {
+        if (!el.checked) {
+            this.scheduleSettingsSave();
+            return;
+        }
+        el.checked = false;
+        const t = this.i18n.zh_CN;
+        confirm(
+            t.burnAfterReadingConfirmTitle,
+            t.burnAfterReadingConfirmBody,
+            () => {
+                el.checked = true;
+                this.settings.burnAfterReadingEnabledAt = new Date().toISOString();
+                this.scheduleSettingsSave();
+                void this.warnIfOtherDevicesSyncing();
+            },
+            () => {
+                el.checked = false;
+            }
+        );
+    }
+
+    /** 其他设备近 30 天有同步游标 → 提醒（仍允许开启） */
+    private async warnIfOtherDevicesSyncing() {
+        try {
+            const cursors = this.syncStateAccess?.get().deviceSyncCursors ?? this.settings.deviceSyncCursors ?? {};
+            const selfId = await getRuntime().getDeviceId();
+            const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
+            const others = Object.entries(cursors).filter(([id, at]) => id !== selfId && Date.parse(at) > cutoff);
+            if (others.length > 0) {
+                showMessage(this.i18n.zh_CN.burnAfterReadingMultiDeviceWarn, 10000, 'error');
+            }
+        } catch (error) {
+            logger.warn('[阅后即焚] 多设备检测失败:', error);
+        }
     }
 
     /**

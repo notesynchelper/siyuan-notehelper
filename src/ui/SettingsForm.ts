@@ -69,6 +69,15 @@ export class SettingsForm {
                     <div class="b3-label__text" style="font-size: 11px;">${i18n.articleCountDesc || '显示云空间中文章和消息的总数量'}</div>
                 </div>
 
+                <div class="b3-label">
+                    <label class="fn__flex">
+                        <input type="checkbox" id="burnAfterReading" ${settings.burnAfterReading ? 'checked' : ''} />
+                        <span class="fn__space"></span>
+                        <span>${i18n.burnAfterReading || '阅后即焚'}</span>
+                    </label>
+                    <div class="b3-label__text">${i18n.burnAfterReadingDesc || '开启后，每篇内容成功同步到思源后，会从云空间删除对应原文。删除不可恢复；图片/附件未能本地化的内容会保留在云空间。仅建议单台设备同步时开启，其他设备将收不到已删除的内容。'}</div>
+                </div>
+
                 <div class="fn__hr"></div>
 
                 <!-- 基础设置 -->
@@ -581,6 +590,8 @@ export class SettingsForm {
 
         if (syncOnStartInput) values.syncOnStart = syncOnStartInput.checked;
         if (refreshIndexAfterSyncInput) values.refreshIndexAfterSync = refreshIndexAfterSyncInput.checked;
+        const burnAfterReadingInput = container.querySelector('#burnAfterReading') as HTMLInputElement;
+        if (burnAfterReadingInput) values.burnAfterReading = burnAfterReadingInput.checked;
         if (mergeModeSelect) values.mergeMode = mergeModeSelect.value as any;
         if (messageSortOrderSelect) values.messageSortOrder = messageSortOrderSelect.value as any;
         // 笔记本列表是异步拉取后才填进来的，在那之前 select 里只有一个
