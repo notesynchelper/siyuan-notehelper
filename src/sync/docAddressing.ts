@@ -20,8 +20,9 @@
 import { getRuntime } from './runtimeAdapter';
 import { logger } from '../utils/logger';
 
-// 用 RegExp 构造：tsconfig target=es6 不允许 \p{} 字面量，运行时（Electron/Node）均支持
-const KERNEL_TITLE_INVALID = new RegExp('[^\\p{L}\\p{M}\\p{N}\\p{P}\\p{S} \\u3000\\u200d]', 'gu');
+// 用前瞻保留两种空格和 ZWJ。不要合并到否定字符类里：思源内核 goja 的正则快速路径
+// 会把 \p{L} 等当成普通字符；使用前瞻会让它走支持 Unicode 属性的 regexp2 路径。
+const KERNEL_TITLE_INVALID = new RegExp('(?![ \\u3000\\u200d])[^\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}]', 'gu');
 
 /** 歧义层最多展开的候选数（真实场景通常 2 个，防病态笔记本指数级请求） */
 const MAX_AMBIGUOUS_CANDIDATES = 8;
@@ -73,9 +74,9 @@ export function toDocTitle(raw: string): string {
     return title;
 }
 
-/** 兜底清洗：内核仍判 invalidTitle 时连 ZWJ 等全部 Unicode 控制/格式类字符一起去掉再试一次 */
+/** 兜底清洗：toDocTitle 已过滤其他控制和格式字符，重试时额外去掉 ZWJ。 */
 function toStrictDocTitle(raw: string): string {
-    return toDocTitle(String(raw ?? '').replace(new RegExp('\\p{C}', 'gu'), ''));
+    return toDocTitle(String(raw ?? '').replace(/\u200d/g, ''));
 }
 
 /** 生成思源块 ID：yyyyMMddHHmmss-7 位小写字母数字 */
